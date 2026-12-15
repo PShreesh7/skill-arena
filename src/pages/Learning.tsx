@@ -73,7 +73,7 @@ const Learning = () => {
       if (data?.error) throw new Error(data.error);
 
       // Filter to topic-relevant questions or use all
-      const questions = (data.questions || []).map((q: any) => ({
+      const questions = (data.questions || []).map((q: PracticeQuestion) => ({
         question: q.question,
         code: q.code,
         options: q.options,
@@ -82,8 +82,8 @@ const Learning = () => {
 
       if (questions.length === 0) throw new Error('No questions generated');
       setPracticeQuestions(questions);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to load questions');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to load questions');
       setPracticeMode(false);
     } finally {
       setLoadingQuestions(false);

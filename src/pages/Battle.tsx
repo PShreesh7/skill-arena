@@ -5,11 +5,12 @@ import {
 } from '@/lib/abandon';
 import { useUser } from '@/contexts/UserContext';
 import { supabase } from '@/integrations/supabase/client';
+import type { Tables } from '@/integrations/supabase/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search, Users, Plus, Trophy, Eye, Swords, Loader2,
   CheckCircle2, XCircle, Timer, Zap, Shield, Brain,
-  Copy, Send, UserPlus, Clock, Crown, Play
+  Copy, Send, UserPlus, Clock, Crown, Play, type LucideIcon
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -27,7 +28,12 @@ interface BattleQuestion {
 
 interface Opponent { username: string; elo: number; }
 
-const tabs: { id: Tab; label: string; icon: any }[] = [
+type Invite = Tables<'battle_invites'>;
+type Participant = Tables<'room_participants'>;
+type Room = Tables<'battle_rooms'> & { room_participants: Participant[] | null };
+type Tournament = Tables<'tournaments'> & { tournament_participants: Tables<'tournament_participants'>[] | null };
+
+const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: 'find', label: 'Find Match', icon: Search },
   { id: 'invite', label: 'Invite Friend', icon: Users },
   { id: 'custom', label: 'Custom Room', icon: Plus },
@@ -44,17 +50,17 @@ const Battle = () => {
   // Invite tab
   const [friendCode, setFriendCode] = useState('');
   const [sendingInvite, setSendingInvite] = useState(false);
-  const [pendingInvites, setPendingInvites] = useState<any[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<Invite[]>([]);
 
   // Custom room tab
   const [roomName, setRoomName] = useState('');
   const [roomDifficulty, setRoomDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [creatingRoom, setCreatingRoom] = useState(false);
-  const [rooms, setRooms] = useState<any[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [joinCode, setJoinCode] = useState('');
 
   // Tournament tab
-  const [tournaments, setTournaments] = useState<any[]>([]);
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [creatingTournament, setCreatingTournament] = useState(false);
   const [tournamentName, setTournamentName] = useState('');
   const [tournamentMaxPlayers, setTournamentMaxPlayers] = useState(8);
@@ -62,7 +68,7 @@ const Battle = () => {
   const [showCreateTournament, setShowCreateTournament] = useState(false);
 
   // Spectate tab
-  const [liveRooms, setLiveRooms] = useState<any[]>([]);
+  const [liveRooms, setLiveRooms] = useState<Room[]>([]);
 
   // Battle state
   const [phase, setPhase] = useState<BattlePhase>('idle');
@@ -206,13 +212,13 @@ const Battle = () => {
 
       toast.success('Invite sent!');
       setFriendCode('');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to send invite');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to send invite');
     }
     setSendingInvite(false);
   };
 
-  const handleAcceptInvite = async (invite: any) => {
+  const handleAcceptInvite = async (invite: Invite) => {
     if (!user) return;
     try {
       await supabase.from('battle_invites').update({ status: 'accepted' }).eq('id', invite.id);
@@ -222,12 +228,12 @@ const Battle = () => {
         // Start battle from this room
         handleStartRoomBattle(invite.room_id);
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to accept invite');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to accept invite');
     }
   };
 
-  const handleDeclineInvite = async (invite: any) => {
+  const handleDeclineInvite = async (invite: Invite) => {
     await supabase.from('battle_invites').update({ status: 'declined' }).eq('id', invite.id);
     loadInvites();
   };
@@ -243,8 +249,8 @@ const Battle = () => {
       toast.success(`Room "${roomName}" created! Code: ${room.room_code}`);
       setRoomName('');
       loadRooms();
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to create room');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to create room');
     }
     setCreatingRoom(false);
   };
@@ -255,8 +261,8 @@ const Battle = () => {
       await supabase.from('room_participants').insert({ room_id: roomId, user_id: user.id, username: user.username, elo: user.elo });
       toast.success('Joined room!');
       loadRooms();
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to join room');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to join room');
     }
   };
 
@@ -295,8 +301,8 @@ const Battle = () => {
         setCurrentQ(0); setScore(0); setOpponentScore(0);
         setTimeLeft(QUESTION_TIME_LIMIT); setSubmittedAnswer(null);
       }, 3000);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to start battle');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to start battle');
       setPhase('idle');
     }
   };
@@ -317,8 +323,8 @@ const Battle = () => {
       toast.success(`Tournament "${tournamentName}" created!`);
       setTournamentName(''); setShowCreateTournament(false);
       loadTournaments();
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to create tournament');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to create tournament');
     }
     setCreatingTournament(false);
   };
@@ -336,8 +342,8 @@ const Battle = () => {
       }).eq('id', tournamentId);
       toast.success('Joined tournament!');
       loadTournaments();
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to join');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to join');
     }
   };
 
@@ -382,8 +388,8 @@ const Battle = () => {
         setPhase('battle'); setCurrentQ(0); setScore(0); setOpponentScore(0);
         setTimeLeft(QUESTION_TIME_LIMIT); setSubmittedAnswer(null);
       }, 3000);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to start battle');
+    } catch (err) {
+      toast.error((err as Error).message || 'Failed to start battle');
       setPhase('idle');
     }
   }, [user?.elo]);
@@ -417,7 +423,7 @@ const Battle = () => {
     clearPendingAbandon();
     setSessionKey(null);
     setEloDelta(delta); setTokensEarned(earnedTokens); setPhase('result');
-    try { await updateBattleResult(won, draw, delta, earnedTokens); } catch {}
+    try { await updateBattleResult(won, draw, delta, earnedTokens); } catch { /* result is already shown; a failed profile sync is non-fatal */ }
   };
 
   const resetBattle = () => {
@@ -429,12 +435,12 @@ const Battle = () => {
     setEloDelta(0); setTokensEarned(0); setTimeLeft(QUESTION_TIME_LIMIT);
   };
 
-  const userInTournament = useCallback((t: any) => {
-    return t.tournament_participants?.some((p: any) => p.user_id === user?.id);
+  const userInTournament = useCallback((t: Tournament) => {
+    return t.tournament_participants?.some((p) => p.user_id === user?.id);
   }, [user]);
 
-  const userInRoom = useCallback((r: any) => {
-    return r.room_participants?.some((p: any) => p.user_id === user?.id);
+  const userInRoom = useCallback((r: Room) => {
+    return r.room_participants?.some((p) => p.user_id === user?.id);
   }, [user]);
 
   if (!user) return null;
@@ -816,7 +822,7 @@ const Battle = () => {
                   <span className="text-xs text-muted-foreground font-mono">{m.difficulty}</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  {m.room_participants?.map((p: any, i: number) => (
+                  {m.room_participants?.map((p, i) => (
                     <div key={p.id} className="text-center">
                       <p className="font-semibold text-foreground">{p.username}</p>
                       <p className="text-xs text-primary font-mono">{p.elo}</p>
