@@ -1,6 +1,6 @@
 import { useUser } from '@/contexts/UserContext';
 import { motion } from 'framer-motion';
-import { Coins, BookOpen, Brain, BarChart3, Cpu, Sparkles, Lock, CheckCircle, GraduationCap, Zap } from 'lucide-react';
+import { Coins, BookOpen, Brain, BarChart3, Cpu, Sparkles, Lock, CheckCircle, GraduationCap, Zap, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
 
@@ -8,7 +8,7 @@ interface Course {
   id: string;
   name: string;
   description: string;
-  icon: any;
+  icon: LucideIcon;
   cost: number;
   category: 'course' | 'expert';
   unlocked: boolean;

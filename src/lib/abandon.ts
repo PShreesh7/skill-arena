@@ -1,4 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
+import type { Database } from '@/integrations/supabase/types';
+
+type AbandonRow = Database['public']['Functions']['apply_abandon_penalty']['Returns'][number];
 
 /** Configurable abandonment penalty model (CC Tokens). */
 export const ABANDON_PENALTIES: { minProgress: number; tokens: number }[] = [
@@ -72,7 +75,7 @@ export const applyAbandonPenalty = async (
       p_match_type: matchType,
     });
     if (error) throw error;
-    const row: any = Array.isArray(data) ? data[0] : data;
+    const row: AbandonRow | undefined = Array.isArray(data) ? data[0] : data;
     if (!row) return null;
     return {
       tokensDeducted: row.tokens_deducted ?? 0,

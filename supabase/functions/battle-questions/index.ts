@@ -189,7 +189,7 @@ You MUST respond using the generate_questions tool.`;
 
     // Sanitize and validate each question
     const validQuestions = questions
-      .filter((q: any) =>
+      .filter((q: { question?: unknown; options?: unknown; correctIndex?: unknown }) =>
         q.question && Array.isArray(q.options) && q.options.length === 4 &&
         typeof q.correctIndex === "number" && q.correctIndex >= 0 && q.correctIndex <= 3
       )

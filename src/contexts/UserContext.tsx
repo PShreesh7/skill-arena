@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import type { User, Session } from '@supabase/supabase-js';
+import type { Tables } from '@/integrations/supabase/types';
 
 export interface UserProfile {
   id: string;
@@ -42,7 +43,7 @@ export const useUser = () => {
   return ctx;
 };
 
-const mapProfile = (row: any, email: string): UserProfile => ({
+const mapProfile = (row: Tables<'profiles'>, email: string): UserProfile => ({
   id: row.user_id,
   username: row.username,
   email,
@@ -70,7 +71,7 @@ const fetchProfile = async (session: Session): Promise<UserProfile | null> => {
 
   // Self-heal: create the profile if it is missing for any reason
   const fallbackName =
-    (session.user.user_metadata as any)?.username ||
+    (session.user.user_metadata as { username?: string } | undefined)?.username ||
     (session.user.email ?? 'player').split('@')[0];
   const { data: created } = await supabase
     .from('profiles')
