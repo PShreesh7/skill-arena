@@ -10,7 +10,7 @@ const corsHeaders = {
 interface AIProviderConfig {
   url: string;
   apiKey: string;
-  model: string;
+  models: string[];
 }
 
 interface GeneratedQuestion {
@@ -28,7 +28,7 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: Deno.env.get("AI_BASE_URL") ?? "https://api.openai.com/v1/chat/completions",
       apiKey: customKey,
-      model: Deno.env.get("AI_MODEL") ?? "gpt-4o-mini",
+      models: [Deno.env.get("AI_MODEL") ?? "gpt-4o-mini"],
     };
   }
   const openaiKey = Deno.env.get("OPENAI_API_KEY");
@@ -36,15 +36,18 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: "https://api.openai.com/v1/chat/completions",
       apiKey: openaiKey,
-      model: Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini",
+      models: [Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini"],
     };
   }
   const geminiKey = Deno.env.get("GEMINI_API_KEY");
   if (geminiKey) {
+    const primary = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
     return {
       url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       apiKey: geminiKey,
-      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-3.8-flash",
+      models: primary === "gemini-3.5-flash-lite"
+        ? ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        : [primary, "gemini-3.5-flash-lite"],
     };
   }
   const lovableKey = Deno.env.get("LOVABLE_API_KEY");
@@ -52,10 +55,47 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: "https://ai.gateway.lovable.dev/v1/chat/completions",
       apiKey: lovableKey,
-      model: "google/gemini-3-flash-preview",
+      models: ["google/gemini-3-flash-preview"],
     };
   }
   throw new Error("No AI provider key configured (set AI_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or LOVABLE_API_KEY)");
+}
+
+async function callWithFallback(
+  provider: AIProviderConfig,
+  payload: Record<string, unknown>,
+  timeoutMs = 25000
+): Promise<Response> {
+  let lastResponse: Response | null = null;
+  let lastError: unknown = null;
+
+  for (const model of provider.models) {
+    try {
+      const response = await fetch(provider.url, {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Authorization: `Bearer ${provider.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ...payload, model }),
+      });
+
+      if (response.ok) return response;
+      lastResponse = response;
+
+      if (response.status !== 503 && response.status !== 429 && response.status !== 504) {
+        return response;
+      }
+      console.warn(`AI model ${model} returned ${response.status}, trying fallback...`);
+    } catch (err) {
+      lastError = err;
+      console.warn(`AI model ${model} failed/timed out:`, err);
+    }
+  }
+
+  if (lastResponse) return lastResponse;
+  throw lastError instanceof Error ? lastError : new Error("AI request timed out");
 }
 
 function getDifficultyFromElo(elo: number): { level: string; description: string } {
@@ -126,7 +166,6 @@ serve(async (req) => {
       .eq("user_id", userId)
       .maybeSingle();
 
-    // Always trust server-side ELO from profiles instead of client input
     const elo = Math.max(0, Math.min(5000, profile?.elo ?? 800));
     const username = profile?.username ?? "Player";
 
@@ -147,7 +186,6 @@ serve(async (req) => {
 
     const admin = serviceRoleKey ? createClient(supabaseUrl, serviceRoleKey) : null;
 
-    // For real multiplayer rooms, reuse the existing match so both players get identical questions
     if (mode === "battle" && roomId && admin) {
       const { data: existingMatch } = await admin
         .from("matches")
@@ -199,57 +237,49 @@ CRITICAL RULES:
 
 You MUST respond using the generate_questions tool.`;
 
-    const response = await fetch(provider.url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${provider.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: provider.model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          {
-            role: "user",
-            content: cleanTopic
-              ? `Generate ${count} coding practice questions strictly focused on "${cleanTopic}" for ELO ${elo} (${level} level).`
-              : `Generate ${count} battle questions for ELO ${elo} (${level} level). Topics: ${selectedTopics.join(", ")}`,
-          },
-        ],
-        tools: [
-          {
-            type: "function",
-            function: {
-              name: "generate_questions",
-              description: "Generate coding questions",
-              parameters: {
-                type: "object",
-                properties: {
-                  questions: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        question: { type: "string" },
-                        code: { type: "string" },
-                        topic: { type: "string" },
-                        difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
-                        options: { type: "array", items: { type: "string" } },
-                        correctIndex: { type: "number" },
-                      },
-                      required: ["question", "topic", "difficulty", "options", "correctIndex"],
-                      additionalProperties: false,
+    const response = await callWithFallback(provider, {
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: cleanTopic
+            ? `Generate ${count} coding practice questions strictly focused on "${cleanTopic}" for ELO ${elo} (${level} level).`
+            : `Generate ${count} battle questions for ELO ${elo} (${level} level). Topics: ${selectedTopics.join(", ")}`,
+        },
+      ],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "generate_questions",
+            description: "Generate coding questions",
+            parameters: {
+              type: "object",
+              properties: {
+                questions: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      question: { type: "string" },
+                      code: { type: "string" },
+                      topic: { type: "string" },
+                      difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
+                      options: { type: "array", items: { type: "string" } },
+                      correctIndex: { type: "number" },
                     },
+                    required: ["question", "topic", "difficulty", "options", "correctIndex"],
+                    additionalProperties: false,
                   },
                 },
-                required: ["questions"],
-                additionalProperties: false,
               },
+              required: ["questions"],
+              additionalProperties: false,
             },
           },
-        ],
-        tool_choice: { type: "function", function: { name: "generate_questions" } },
-      }),
+        },
+      ],
+      tool_choice: { type: "function", function: { name: "generate_questions" } },
     });
 
     if (!response.ok) {
@@ -262,6 +292,12 @@ You MUST respond using the generate_questions tool.`;
       if (response.status === 402) {
         return new Response(JSON.stringify({ error: "AI credits exhausted." }), {
           status: 402,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (response.status === 503 || response.status === 504) {
+        return new Response(JSON.stringify({ error: "AI service is temporarily busy. Please try again in a few seconds." }), {
+          status: 503,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
@@ -292,7 +328,6 @@ You MUST respond using the generate_questions tool.`;
       });
     }
 
-    // Practice mode returns answers for immediate learning feedback
     if (mode === "practice") {
       return new Response(
         JSON.stringify({ questions: validQuestions, difficulty: level, topic: cleanTopic || "Mixed" }),
@@ -300,7 +335,6 @@ You MUST respond using the generate_questions tool.`;
       );
     }
 
-    // Battle mode strips correctIndex before returning and stores keys server-side
     const publicQuestions = validQuestions.map(({ correctIndex: _hidden, ...rest }) => rest);
 
     const eloVariance = Math.floor(Math.random() * 200) - 100;

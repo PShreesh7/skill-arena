@@ -10,7 +10,7 @@ const corsHeaders = {
 interface AIProviderConfig {
   url: string;
   apiKey: string;
-  model: string;
+  models: string[];
 }
 
 function resolveAIProvider(): AIProviderConfig {
@@ -19,7 +19,7 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: Deno.env.get("AI_BASE_URL") ?? "https://api.openai.com/v1/chat/completions",
       apiKey: customKey,
-      model: Deno.env.get("AI_MODEL") ?? "gpt-4o-mini",
+      models: [Deno.env.get("AI_MODEL") ?? "gpt-4o-mini"],
     };
   }
   const openaiKey = Deno.env.get("OPENAI_API_KEY");
@@ -27,15 +27,18 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: "https://api.openai.com/v1/chat/completions",
       apiKey: openaiKey,
-      model: Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini",
+      models: [Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini"],
     };
   }
   const geminiKey = Deno.env.get("GEMINI_API_KEY");
   if (geminiKey) {
+    const primary = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
     return {
       url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       apiKey: geminiKey,
-      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-3.8-flash",
+      models: primary === "gemini-3.5-flash-lite"
+        ? ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        : [primary, "gemini-3.5-flash-lite"],
     };
   }
   const lovableKey = Deno.env.get("LOVABLE_API_KEY");
@@ -43,10 +46,47 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: "https://ai.gateway.lovable.dev/v1/chat/completions",
       apiKey: lovableKey,
-      model: "google/gemini-3-flash-preview",
+      models: ["google/gemini-3-flash-preview"],
     };
   }
   throw new Error("No AI provider key configured (set AI_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or LOVABLE_API_KEY)");
+}
+
+async function callWithFallback(
+  provider: AIProviderConfig,
+  payload: Record<string, unknown>,
+  timeoutMs = 25000
+): Promise<Response> {
+  let lastResponse: Response | null = null;
+  let lastError: unknown = null;
+
+  for (const model of provider.models) {
+    try {
+      const response = await fetch(provider.url, {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Authorization: `Bearer ${provider.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ...payload, model }),
+      });
+
+      if (response.ok) return response;
+      lastResponse = response;
+
+      if (response.status !== 503 && response.status !== 429 && response.status !== 504) {
+        return response;
+      }
+      console.warn(`AI model ${model} returned ${response.status}, trying fallback...`);
+    } catch (err) {
+      lastError = err;
+      console.warn(`AI model ${model} failed/timed out:`, err);
+    }
+  }
+
+  if (lastResponse) return lastResponse;
+  throw lastError instanceof Error ? lastError : new Error("AI request timed out");
 }
 
 const CHAT_SYSTEM_PROMPT = `You are an expert AI coding coach. You help users with:
@@ -161,20 +201,12 @@ serve(async (req) => {
     const provider = resolveAIProvider();
     const systemPrompt = mode === "code-analysis" ? CODE_ANALYSIS_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
 
-    const response = await fetch(provider.url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${provider.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: provider.model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...messages,
-        ],
-        stream: true,
-      }),
+    const response = await callWithFallback(provider, {
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...messages,
+      ],
+      stream: true,
     });
 
     if (!response.ok) {
@@ -187,6 +219,12 @@ serve(async (req) => {
       if (response.status === 402) {
         return new Response(JSON.stringify({ error: "AI credits exhausted. Please add credits." }), {
           status: 402,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (response.status === 503 || response.status === 504) {
+        return new Response(JSON.stringify({ error: "AI service is temporarily busy. Please try again in a few seconds." }), {
+          status: 503,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
