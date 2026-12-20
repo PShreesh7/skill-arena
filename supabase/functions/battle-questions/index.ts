@@ -7,6 +7,57 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+interface AIProviderConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+}
+
+interface GeneratedQuestion {
+  question: string;
+  code?: string;
+  topic: string;
+  difficulty: "easy" | "medium" | "hard";
+  options: string[];
+  correctIndex: number;
+}
+
+function resolveAIProvider(): AIProviderConfig {
+  const customKey = Deno.env.get("AI_API_KEY");
+  if (customKey) {
+    return {
+      url: Deno.env.get("AI_BASE_URL") ?? "https://api.openai.com/v1/chat/completions",
+      apiKey: customKey,
+      model: Deno.env.get("AI_MODEL") ?? "gpt-4o-mini",
+    };
+  }
+  const openaiKey = Deno.env.get("OPENAI_API_KEY");
+  if (openaiKey) {
+    return {
+      url: "https://api.openai.com/v1/chat/completions",
+      apiKey: openaiKey,
+      model: Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini",
+    };
+  }
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (geminiKey) {
+    return {
+      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      apiKey: geminiKey,
+      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-2.0-flash",
+    };
+  }
+  const lovableKey = Deno.env.get("LOVABLE_API_KEY");
+  if (lovableKey) {
+    return {
+      url: "https://ai.gateway.lovable.dev/v1/chat/completions",
+      apiKey: lovableKey,
+      model: "google/gemini-3-flash-preview",
+    };
+  }
+  throw new Error("No AI provider key configured (set AI_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or LOVABLE_API_KEY)");
+}
+
 function getDifficultyFromElo(elo: number): { level: string; description: string } {
   if (elo < 600) return { level: "beginner", description: "basic syntax, simple loops, variable types, and fundamental concepts" };
   if (elo < 900) return { level: "easy", description: "arrays, strings, basic data structures, simple algorithms, and common patterns" };
@@ -23,13 +74,26 @@ const TOPICS = [
   "Bit Manipulation", "System Design", "OOP Concepts", "Database Concepts",
 ];
 
+function isValidQuestion(q: unknown): q is GeneratedQuestion {
+  if (!q || typeof q !== "object") return false;
+  const item = q as Record<string, unknown>;
+  return (
+    typeof item.question === "string" &&
+    Array.isArray(item.options) &&
+    item.options.length === 4 &&
+    item.options.every((opt) => typeof opt === "string") &&
+    typeof item.correctIndex === "number" &&
+    item.correctIndex >= 0 &&
+    item.correctIndex <= 3
+  );
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    // Auth check
     const authHeader = req.headers.get("Authorization");
     if (!authHeader?.startsWith("Bearer ")) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
@@ -39,75 +103,125 @@ serve(async (req) => {
     }
 
     const token = authHeader.replace("Bearer ", "");
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_ANON_KEY") ?? "",
-      { global: { headers: { Authorization: authHeader } } }
-    );
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
-    const { data, error: authError } = await supabase.auth.getClaims(token);
-    if (authError || !data?.claims) {
+    const supabase = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+
+    const { data: userData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !userData?.user) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const body = await req.json();
-    const { elo, questionCount } = body;
+    const userId = userData.user.id;
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("username, elo")
+      .eq("user_id", userId)
+      .maybeSingle();
 
-    // Validate input
-    if (typeof elo !== "number" || elo < 0 || elo > 5000) {
-      return new Response(JSON.stringify({ error: "Invalid ELO value" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    // Always trust server-side ELO from profiles instead of client input
+    const elo = Math.max(0, Math.min(5000, profile?.elo ?? 800));
+    const username = profile?.username ?? "Player";
+
+    const body = await req.json().catch(() => ({}));
+    const {
+      questionCount,
+      topic,
+      roomId,
+      mode = "battle",
+      matchType = "battle",
+    } = body as {
+      questionCount?: number;
+      topic?: string;
+      roomId?: string;
+      mode?: "battle" | "practice";
+      matchType?: "battle" | "room" | "invite" | "tournament";
+    };
+
+    const admin = serviceRoleKey ? createClient(supabaseUrl, serviceRoleKey) : null;
+
+    // For real multiplayer rooms, reuse the existing match so both players get identical questions
+    if (mode === "battle" && roomId && admin) {
+      const { data: existingMatch } = await admin
+        .from("matches")
+        .select("*")
+        .eq("room_id", roomId)
+        .in("status", ["waiting", "in_progress"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingMatch) {
+        const isP1 = existingMatch.player1_id === userId;
+        return new Response(
+          JSON.stringify({
+            matchId: existingMatch.id,
+            questions: existingMatch.questions_public,
+            opponent: {
+              username: isP1 ? existingMatch.player2_username : existingMatch.player1_username,
+              elo: isP1 ? existingMatch.player2_elo : existingMatch.player1_elo,
+            },
+            difficulty: existingMatch.difficulty,
+            isAiOpponent: existingMatch.is_ai_opponent,
+          }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
     }
 
-    const count = Math.min(Math.max(questionCount || 5, 3), 7);
+    const count = Math.min(Math.max(Number(questionCount) || 5, 3), 7);
     const { level, description } = getDifficultyFromElo(elo);
+    const cleanTopic = typeof topic === "string" ? topic.trim().slice(0, 80) : "";
 
-    // Pick random topics for variety
-    const shuffled = [...TOPICS].sort(() => Math.random() - 0.5);
-    const selectedTopics = shuffled.slice(0, count);
+    const selectedTopics = cleanTopic
+      ? Array(count).fill(cleanTopic)
+      : [...TOPICS].sort(() => Math.random() - 0.5).slice(0, count);
 
-    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY is not configured");
+    const provider = resolveAIProvider();
+    const systemPrompt = `You are a competitive programming question generator for a coding platform. Generate exactly ${count} multiple-choice questions appropriate for a player with ELO rating ${elo} (${level} level).
 
-    const systemPrompt = `You are a competitive programming question generator for a coding battle platform. Generate exactly ${count} multiple-choice questions appropriate for a player with ELO rating ${elo} (${level} level).
-
-The questions should test: ${description}.
-
+The questions should test: ${cleanTopic ? `${cleanTopic} (${description})` : description}.
 Topics to cover: ${selectedTopics.join(", ")}
 
 CRITICAL RULES:
 - Each question must have exactly 4 options
 - Exactly one option must be correct
 - Questions must be fair and unambiguous
-- Difficulty must match the ELO level — no discrimination
 - Include code snippets when relevant
 - Make options plausible (no obvious wrong answers)
 
 You MUST respond using the generate_questions tool.`;
 
-    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    const response = await fetch(provider.url, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
+        Authorization: `Bearer ${provider.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "google/gemini-3-flash-preview",
+        model: provider.model,
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: `Generate ${count} battle questions for ELO ${elo} (${level} level). Topics: ${selectedTopics.join(", ")}` },
+          {
+            role: "user",
+            content: cleanTopic
+              ? `Generate ${count} coding practice questions strictly focused on "${cleanTopic}" for ELO ${elo} (${level} level).`
+              : `Generate ${count} battle questions for ELO ${elo} (${level} level). Topics: ${selectedTopics.join(", ")}`,
+          },
         ],
         tools: [
           {
             type: "function",
             function: {
               name: "generate_questions",
-              description: "Generate battle questions for a coding duel",
+              description: "Generate coding questions",
               parameters: {
                 type: "object",
                 properties: {
@@ -116,19 +230,12 @@ You MUST respond using the generate_questions tool.`;
                     items: {
                       type: "object",
                       properties: {
-                        question: { type: "string", description: "The question text" },
-                        code: { type: "string", description: "Optional code snippet" },
-                        topic: { type: "string", description: "The topic category" },
+                        question: { type: "string" },
+                        code: { type: "string" },
+                        topic: { type: "string" },
                         difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
-                        options: {
-                          type: "array",
-                          items: { type: "string" },
-                          description: "Exactly 4 answer options",
-                        },
-                        correctIndex: {
-                          type: "number",
-                          description: "Index of the correct answer (0-3)",
-                        },
+                        options: { type: "array", items: { type: "string" } },
+                        correctIndex: { type: "number" },
                       },
                       required: ["question", "topic", "difficulty", "options", "correctIndex"],
                       additionalProperties: false,
@@ -158,8 +265,8 @@ You MUST respond using the generate_questions tool.`;
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      const t = await response.text();
-      console.error("AI gateway error:", response.status, t);
+      const errText = await response.text();
+      console.error("AI provider error:", response.status, errText);
       return new Response(JSON.stringify({ error: "Failed to generate questions" }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -169,31 +276,14 @@ You MUST respond using the generate_questions tool.`;
     const result = await response.json();
     const toolCall = result.choices?.[0]?.message?.tool_calls?.[0];
     if (!toolCall?.function?.arguments) {
-      console.error("No tool call in response:", JSON.stringify(result));
       return new Response(JSON.stringify({ error: "Failed to parse questions" }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const parsed = JSON.parse(toolCall.function.arguments);
-
-    // Validate parsed questions
-    const questions = parsed.questions;
-    if (!Array.isArray(questions) || questions.length === 0) {
-      return new Response(JSON.stringify({ error: "No questions generated" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // Sanitize and validate each question
-    const validQuestions = questions
-      .filter((q: any) =>
-        q.question && Array.isArray(q.options) && q.options.length === 4 &&
-        typeof q.correctIndex === "number" && q.correctIndex >= 0 && q.correctIndex <= 3
-      )
-      .slice(0, count);
+    const parsed = JSON.parse(toolCall.function.arguments) as { questions?: unknown[] };
+    const validQuestions = (parsed.questions ?? []).filter(isValidQuestion).slice(0, count);
 
     if (validQuestions.length === 0) {
       return new Response(JSON.stringify({ error: "Question validation failed" }), {
@@ -202,22 +292,87 @@ You MUST respond using the generate_questions tool.`;
       });
     }
 
-    // Generate a simulated opponent based on ELO
-    const eloVariance = Math.floor(Math.random() * 200) - 100; // ±100 ELO
-    const opponentElo = Math.max(0, elo + eloVariance);
-    const opponentNames = [
+    // Practice mode returns answers for immediate learning feedback
+    if (mode === "practice") {
+      return new Response(
+        JSON.stringify({ questions: validQuestions, difficulty: level, topic: cleanTopic || "Mixed" }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // Battle mode strips correctIndex before returning and stores keys server-side
+    const publicQuestions = validQuestions.map(({ correctIndex: _hidden, ...rest }) => rest);
+
+    const eloVariance = Math.floor(Math.random() * 200) - 100;
+    const botNames = [
       "ByteStorm", "AlgoQueen", "NeonCoder", "StackHero", "CodeNinja",
       "DevWizard", "BugHunter", "SyntaxSage", "LogicLord", "DataDruid",
-      "BitMaster", "CacheCrash", "PixelPunk", "NodeNinja", "QueryKing",
     ];
-    const opponent = {
-      username: opponentNames[Math.floor(Math.random() * opponentNames.length)],
-      elo: opponentElo,
+    let opponent = {
+      id: null as string | null,
+      username: botNames[Math.floor(Math.random() * botNames.length)],
+      elo: Math.max(0, elo + eloVariance),
+      isAi: true,
     };
 
-    return new Response(JSON.stringify({ questions: validQuestions, opponent, difficulty: level }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    if (admin && roomId) {
+      const { data: participants } = await admin
+        .from("room_participants")
+        .select("user_id, username, elo")
+        .eq("room_id", roomId);
+
+      const other = (participants ?? []).find((p) => p.user_id !== userId);
+      if (other) {
+        opponent = { id: other.user_id, username: other.username, elo: other.elo, isAi: false };
+      }
+    }
+
+    let matchId: string | null = null;
+    if (admin) {
+      const { data: matchRow, error: matchErr } = await admin
+        .from("matches")
+        .insert({
+          room_id: roomId ?? null,
+          match_type: matchType,
+          difficulty: level,
+          topic: cleanTopic || selectedTopics[0] || "Mixed DSA",
+          status: "in_progress",
+          is_ai_opponent: opponent.isAi,
+          questions_public: publicQuestions,
+          player1_id: userId,
+          player1_username: username,
+          player1_elo: elo,
+          player2_id: opponent.id,
+          player2_username: opponent.username,
+          player2_elo: opponent.elo,
+        })
+        .select("id")
+        .single();
+
+      if (matchErr) {
+        console.error("Failed to persist match:", matchErr);
+      } else if (matchRow) {
+        matchId = matchRow.id;
+        await admin.from("match_answer_keys").insert(
+          validQuestions.map((q, idx) => ({
+            match_id: matchRow.id,
+            question_index: idx,
+            correct_index: q.correctIndex,
+          }))
+        );
+      }
+    }
+
+    return new Response(
+      JSON.stringify({
+        matchId,
+        questions: publicQuestions,
+        opponent: { username: opponent.username, elo: opponent.elo },
+        difficulty: level,
+        isAiOpponent: opponent.isAi,
+      }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
   } catch (e) {
     console.error("battle-questions error:", e);
     return new Response(

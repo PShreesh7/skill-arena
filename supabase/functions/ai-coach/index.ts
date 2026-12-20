@@ -7,6 +7,48 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+interface AIProviderConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+}
+
+function resolveAIProvider(): AIProviderConfig {
+  const customKey = Deno.env.get("AI_API_KEY");
+  if (customKey) {
+    return {
+      url: Deno.env.get("AI_BASE_URL") ?? "https://api.openai.com/v1/chat/completions",
+      apiKey: customKey,
+      model: Deno.env.get("AI_MODEL") ?? "gpt-4o-mini",
+    };
+  }
+  const openaiKey = Deno.env.get("OPENAI_API_KEY");
+  if (openaiKey) {
+    return {
+      url: "https://api.openai.com/v1/chat/completions",
+      apiKey: openaiKey,
+      model: Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini",
+    };
+  }
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (geminiKey) {
+    return {
+      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      apiKey: geminiKey,
+      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-2.0-flash",
+    };
+  }
+  const lovableKey = Deno.env.get("LOVABLE_API_KEY");
+  if (lovableKey) {
+    return {
+      url: "https://ai.gateway.lovable.dev/v1/chat/completions",
+      apiKey: lovableKey,
+      model: "google/gemini-3-flash-preview",
+    };
+  }
+  throw new Error("No AI provider key configured (set AI_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or LOVABLE_API_KEY)");
+}
+
 const CHAT_SYSTEM_PROMPT = `You are an expert AI coding coach. You help users with:
 - Data Structures & Algorithms (DSA)
 - System Design
@@ -26,10 +68,10 @@ const CODE_ANALYSIS_SYSTEM_PROMPT = `You are an expert code reviewer and analyze
 5. Provide an improved version of the code
 
 Format your response in clear sections using markdown:
-## 🐛 Issues Found
-## ⚡ Optimizations
-## 💡 Tips & Best Practices
-## ✅ Improved Code
+## Issues Found
+## Optimizations
+## Tips & Best Practices
+## Improved Code
 
 Be specific and actionable in your feedback.`;
 
@@ -39,7 +81,6 @@ serve(async (req) => {
   }
 
   try {
-    // Authenticate the user
     const authHeader = req.headers.get("Authorization");
     if (!authHeader?.startsWith("Bearer ")) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
@@ -55,8 +96,8 @@ serve(async (req) => {
       { global: { headers: { Authorization: authHeader } } }
     );
 
-    const { data, error: authError } = await supabase.auth.getClaims(token);
-    if (authError || !data?.claims) {
+    const { data: userData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !userData?.user) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -64,9 +105,8 @@ serve(async (req) => {
     }
 
     const body = await req.json();
-    const { messages, mode } = body;
+    const { messages, mode } = body as { messages?: unknown; mode?: string };
 
-    // Validate mode
     const validModes = ["chat", "code-analysis"];
     if (mode && !validModes.includes(mode)) {
       return new Response(JSON.stringify({ error: "Invalid mode" }), {
@@ -75,7 +115,6 @@ serve(async (req) => {
       });
     }
 
-    // Validate messages
     if (!Array.isArray(messages) || messages.length === 0) {
       return new Response(JSON.stringify({ error: "Messages must be a non-empty array" }), {
         status: 400,
@@ -92,19 +131,26 @@ serve(async (req) => {
 
     const validRoles = ["user", "assistant"];
     for (const msg of messages) {
-      if (!msg.role || typeof msg.content !== "string") {
+      if (!msg || typeof msg !== "object") {
         return new Response(JSON.stringify({ error: "Invalid message format" }), {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      if (!validRoles.includes(msg.role)) {
+      const m = msg as { role?: unknown; content?: unknown };
+      if (typeof m.role !== "string" || typeof m.content !== "string") {
+        return new Response(JSON.stringify({ error: "Invalid message format" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!validRoles.includes(m.role)) {
         return new Response(JSON.stringify({ error: "Invalid message role" }), {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      if (msg.content.length > 10000) {
+      if (m.content.length > 10000) {
         return new Response(JSON.stringify({ error: "Message too long (max 10KB)" }), {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -112,19 +158,17 @@ serve(async (req) => {
       }
     }
 
-    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY is not configured");
-
+    const provider = resolveAIProvider();
     const systemPrompt = mode === "code-analysis" ? CODE_ANALYSIS_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
 
-    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    const response = await fetch(provider.url, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
+        Authorization: `Bearer ${provider.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "google/gemini-3-flash-preview",
+        model: provider.model,
         messages: [
           { role: "system", content: systemPrompt },
           ...messages,
@@ -146,8 +190,8 @@ serve(async (req) => {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      const t = await response.text();
-      console.error("AI gateway error:", response.status, t);
+      const errText = await response.text();
+      console.error("AI provider error:", response.status, errText);
       return new Response(JSON.stringify({ error: "AI service error" }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
