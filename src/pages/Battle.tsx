@@ -94,6 +94,7 @@ const Battle = () => {
   // Spectate tab
   const [liveMatches, setLiveMatches] = useState<MatchRow[]>([]);
   const [spectatingMatch, setSpectatingMatch] = useState<MatchRow | null>(null);
+  const [spectateMoves, setSpectateMoves] = useState<Database['public']['Tables']['match_submissions']['Row'][]>([]);
 
   // Active match state (server-authoritative)
   const [phase, setPhase] = useState<BattlePhase>('idle');
@@ -226,10 +227,26 @@ const Battle = () => {
     };
   }, [matchId, user, phase, syncMatchOutcome]);
 
-  // Realtime sync for spectated match
+  // Realtime sync for spectated match (scores, ELO deltas & live move-by-move feed)
   const spectatingMatchId = spectatingMatch?.id ?? null;
   useEffect(() => {
-    if (!spectatingMatchId) return;
+    if (!spectatingMatchId) {
+      setSpectateMoves([]);
+      return;
+    }
+
+    let active = true;
+    const loadMoves = async () => {
+      const { data } = await supabase
+        .from('match_submissions')
+        .select('*')
+        .eq('match_id', spectatingMatchId)
+        .order('answered_at', { ascending: false })
+        .limit(30);
+      if (active) setSpectateMoves(data ?? []);
+    };
+    void loadMoves();
+
     const channel = supabase
       .channel(`spectate-live-${spectatingMatchId}`)
       .on(
@@ -239,9 +256,20 @@ const Battle = () => {
           setSpectatingMatch(payload.new as MatchRow);
         }
       )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'match_submissions', filter: `match_id=eq.${spectatingMatchId}` },
+        (payload) => {
+          const move = payload.new as Database['public']['Tables']['match_submissions']['Row'];
+          setSpectateMoves((prev) =>
+            prev.some((m) => m.id === move.id) ? prev : [move, ...prev].slice(0, 30)
+          );
+        }
+      )
       .subscribe();
 
     return () => {
+      active = false;
       void supabase.removeChannel(channel);
     };
   }, [spectatingMatchId]);
@@ -286,7 +314,7 @@ const Battle = () => {
     const { data } = await supabase
       .from('matches')
       .select('*')
-      .eq('status', 'in_progress')
+      .in('status', ['in_progress', 'completed'])
       .order('created_at', { ascending: false })
       .limit(12);
     setLiveMatches((data as MatchRow[]) ?? []);
@@ -1048,69 +1076,161 @@ const Battle = () => {
 
         {activeTab === 'spectate' && (
           <div className="max-w-5xl mx-auto space-y-4">
-            {spectatingMatch ? (
-              <div className="glass-card gradient-border p-6 space-y-6">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-destructive animate-pulse" />
-                    <span className="text-xs font-mono text-destructive font-bold uppercase">
-                      {spectatingMatch.status === 'completed' ? 'FINAL' : 'LIVE SPECTATE'}
-                    </span>
+            {spectatingMatch ? (() => {
+              const totalQ = Math.max(1, parseQuestions(spectatingMatch.questions_public).length);
+              const p1Moves = spectateMoves.filter((mv) => mv.user_id === spectatingMatch.player1_id).length;
+              const p2Moves = spectateMoves.filter((mv) => mv.user_id === spectatingMatch.player2_id).length;
+              const isCompleted = spectatingMatch.status === 'completed';
+              const expectedP1 = 1 / (1 + Math.pow(10, (spectatingMatch.player2_elo - spectatingMatch.player1_elo) / 400));
+              const projP1Delta = isCompleted
+                ? spectatingMatch.player1_elo_delta
+                : Math.round(32 * ((spectatingMatch.player1_score > spectatingMatch.player2_score ? 1 : spectatingMatch.player1_score < spectatingMatch.player2_score ? 0 : 0.5) - expectedP1));
+              const projP2Delta = isCompleted ? spectatingMatch.player2_elo_delta : -projP1Delta;
+
+              return (
+                <div className="space-y-4">
+                  <div className="glass-card gradient-border p-6 space-y-6">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2.5 h-2.5 rounded-full ${isCompleted ? 'bg-accent' : 'bg-destructive animate-pulse'}`} />
+                        <span className={`text-xs font-mono font-bold uppercase ${isCompleted ? 'text-accent' : 'text-destructive'}`}>
+                          {isCompleted ? 'FINAL RESULT' : 'LIVE SPECTATE'}
+                        </span>
+                        <span className="text-[10px] font-mono text-muted-foreground ml-2">
+                          {spectatingMatch.topic} · {spectatingMatch.difficulty}
+                        </span>
+                      </div>
+                      <button onClick={() => setSpectatingMatch(null)} className="p-1.5 rounded-sm bg-muted hover:bg-destructive/10 hover:text-destructive text-muted-foreground">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center text-center gap-6">
+                      <div className="space-y-2">
+                        <p className="font-display font-bold text-foreground">{spectatingMatch.player1_username}</p>
+                        <p className="text-xs font-mono text-muted-foreground">
+                          {spectatingMatch.player1_elo} ELO{' '}
+                          <span className={`font-bold ${projP1Delta > 0 ? 'text-accent' : projP1Delta < 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                            ({projP1Delta >= 0 ? '+' : ''}{projP1Delta}{isCompleted ? '' : ' proj'})
+                          </span>
+                        </p>
+                        <p className="text-4xl font-bold font-mono text-primary">{spectatingMatch.player1_score}</p>
+                        <div className="h-2 bg-muted rounded-full overflow-hidden">
+                          <div className="h-full bg-primary transition-all duration-300" style={{ width: `${Math.min(100, (Math.max(p1Moves, spectatingMatch.player1_correct) / totalQ) * 100)}%` }} />
+                        </div>
+                        <p className="text-[11px] font-mono text-muted-foreground">{spectatingMatch.player1_correct}/{totalQ} correct · {p1Moves} moves</p>
+                      </div>
+
+                      <div className="flex flex-col items-center gap-2">
+                        <Swords className="w-9 h-9 text-secondary" />
+                        <span className="text-[10px] font-mono uppercase text-secondary px-2 py-0.5 border border-secondary/30 rounded-sm">
+                          {spectatingMatch.is_ai_opponent ? 'VS AI' : 'LIVE PVP'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="font-display font-bold text-foreground">{spectatingMatch.player2_username}</p>
+                        <p className="text-xs font-mono text-muted-foreground">
+                          {spectatingMatch.player2_elo} ELO{' '}
+                          <span className={`font-bold ${projP2Delta > 0 ? 'text-accent' : projP2Delta < 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                            ({projP2Delta >= 0 ? '+' : ''}{projP2Delta}{isCompleted ? '' : ' proj'})
+                          </span>
+                        </p>
+                        <p className="text-4xl font-bold font-mono text-destructive">{spectatingMatch.player2_score}</p>
+                        <div className="h-2 bg-muted rounded-full overflow-hidden">
+                          <div className="h-full bg-destructive transition-all duration-300" style={{ width: `${Math.min(100, (Math.max(p2Moves, spectatingMatch.player2_correct) / totalQ) * 100)}%` }} />
+                        </div>
+                        <p className="text-[11px] font-mono text-muted-foreground">{spectatingMatch.player2_correct}/{totalQ} correct · {spectatingMatch.is_ai_opponent ? 'AI auto' : `${p2Moves} moves`}</p>
+                      </div>
+                    </div>
+
+                    <div className="glass-card p-3 rounded-sm text-center text-xs text-muted-foreground font-mono">
+                      <Wifi className="w-3 h-3 inline mr-1.5 text-accent" />
+                      {isCompleted ? 'Final ELO deltas locked by server.' : 'Streaming live scores, moves & ELO projections via Supabase Realtime.'}
+                    </div>
                   </div>
-                  <button onClick={() => setSpectatingMatch(null)} className="p-1.5 rounded-sm bg-muted hover:bg-destructive/10 hover:text-destructive text-muted-foreground">
-                    <X className="w-4 h-4" />
-                  </button>
+
+                  {/* Live Move-by-Move Feed */}
+                  <div className="glass-card p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold uppercase text-foreground">Live Move Feed</h3>
+                      <span className="text-[10px] font-mono text-muted-foreground">{spectateMoves.length} recorded</span>
+                    </div>
+                    {spectateMoves.length === 0 ? (
+                      <p className="text-xs text-muted-foreground font-mono py-4 text-center">
+                        Waiting for players to submit their first answer...
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {spectateMoves.map((mv) => {
+                          const actor = mv.user_id === spectatingMatch.player1_id
+                            ? spectatingMatch.player1_username
+                            : spectatingMatch.player2_username;
+                          return (
+                            <div key={mv.id} className="flex items-center justify-between gap-3 p-3 rounded-sm border border-border/60 bg-background/60 text-xs font-mono">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {mv.is_correct
+                                  ? <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />
+                                  : <XCircle className="w-4 h-4 text-destructive shrink-0" />}
+                                <span className="font-bold text-foreground truncate">{actor}</span>
+                                <span className="text-muted-foreground">answered Q{mv.question_index + 1}</span>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <span className={mv.is_correct ? 'text-accent font-bold' : 'text-muted-foreground'}>
+                                  {mv.is_correct ? `+${mv.points_awarded}` : '+0'} pts
+                                </span>
+                                <span className="text-muted-foreground">{mv.time_remaining}s left</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 items-center text-center gap-4">
-                  <div>
-                    <p className="font-display font-bold text-foreground">{spectatingMatch.player1_username}</p>
-                    <p className="text-xs font-mono text-muted-foreground">{spectatingMatch.player1_elo} ELO</p>
-                    <p className="text-3xl font-bold font-mono text-primary mt-2">{spectatingMatch.player1_score}</p>
-                    <p className="text-xs text-muted-foreground">{spectatingMatch.player1_correct} correct</p>
-                  </div>
-                  <div className="flex flex-col items-center gap-2">
-                    <Swords className="w-8 h-8 text-secondary" />
-                    <span className="text-xs font-mono uppercase text-secondary">{spectatingMatch.topic}</span>
-                    <span className="text-[10px] font-mono text-muted-foreground">{spectatingMatch.difficulty}</span>
-                  </div>
-                  <div>
-                    <p className="font-display font-bold text-foreground">{spectatingMatch.player2_username}</p>
-                    <p className="text-xs font-mono text-muted-foreground">{spectatingMatch.player2_elo} ELO</p>
-                    <p className="text-3xl font-bold font-mono text-destructive mt-2">{spectatingMatch.player2_score}</p>
-                    <p className="text-xs text-muted-foreground">{spectatingMatch.player2_correct} correct</p>
-                  </div>
-                </div>
-                <div className="glass-card p-3 rounded-sm text-center text-xs text-muted-foreground font-mono">
-                  <Wifi className="w-3 h-3 inline mr-1.5 text-accent" />
-                  {spectatingMatch.status === 'completed' ? 'Match concluded — final scoreboard shown.' : 'Streaming live score updates via Supabase Realtime.'}
-                </div>
-              </div>
-            ) : (
+              );
+            })() : (
               <>
-                <p className="text-sm text-muted-foreground">Live matches you can watch in real time:</p>
+                <p className="text-sm text-muted-foreground">Live and recently completed matches you can spectate:</p>
                 <div className="grid gap-3 md:grid-cols-2">
                   {liveMatches.length === 0 ? (
                     <div className="glass-card p-8 text-center md:col-span-2">
                       <Eye className="w-12 h-12 text-muted-foreground mx-auto mb-3" />
-                      <p className="text-muted-foreground">No live matches right now. Start a battle!</p>
+                      <p className="text-muted-foreground">No active or recent matches right now. Start a battle!</p>
                     </div>
                   ) : (
-                    liveMatches.map((m) => (
-                      <div key={m.id} className="glass-card-hover p-5 space-y-4">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-destructive animate-pulse" /><span className="text-xs font-mono text-destructive">LIVE</span></div>
-                          <span className="text-xs text-muted-foreground font-mono">{m.difficulty} · {m.topic}</span>
+                    liveMatches.map((m) => {
+                      const isLive = m.status === 'in_progress';
+                      return (
+                        <div key={m.id} className="glass-card-hover p-5 space-y-4">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <div className={`w-2 h-2 rounded-full ${isLive ? 'bg-destructive animate-pulse' : 'bg-accent'}`} />
+                              <span className={`text-xs font-mono font-bold ${isLive ? 'text-destructive' : 'text-accent'}`}>
+                                {isLive ? 'LIVE' : 'COMPLETED'}
+                              </span>
+                            </div>
+                            <span className="text-xs text-muted-foreground font-mono">{m.difficulty} · {m.topic}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-center">
+                            <div>
+                              <p className="font-semibold text-foreground">{m.player1_username}</p>
+                              <p className="text-sm text-primary font-mono font-bold">{m.player1_score}</p>
+                              {!isLive && <p className="text-[10px] font-mono text-muted-foreground">{m.player1_elo_delta >= 0 ? '+' : ''}{m.player1_elo_delta} ELO</p>}
+                            </div>
+                            <Swords className="w-5 h-5 text-secondary" />
+                            <div>
+                              <p className="font-semibold text-foreground">{m.player2_username}</p>
+                              <p className="text-sm text-destructive font-mono font-bold">{m.player2_score}</p>
+                              {!isLive && <p className="text-[10px] font-mono text-muted-foreground">{m.player2_elo_delta >= 0 ? '+' : ''}{m.player2_elo_delta} ELO</p>}
+                            </div>
+                          </div>
+                          <button onClick={() => setSpectatingMatch(m)} className="w-full py-2 bg-muted text-foreground rounded-sm text-sm font-medium hover:bg-primary/10 hover:text-primary transition-all flex items-center justify-center gap-2">
+                            <Eye className="w-3.5 h-3.5" />{isLive ? 'Watch Live' : 'Inspect Moves'}
+                          </button>
                         </div>
-                        <div className="flex items-center justify-between text-center">
-                          <div><p className="font-semibold text-foreground">{m.player1_username}</p><p className="text-sm text-primary font-mono font-bold">{m.player1_score}</p></div>
-                          <Swords className="w-5 h-5 text-secondary" />
-                          <div><p className="font-semibold text-foreground">{m.player2_username}</p><p className="text-sm text-destructive font-mono font-bold">{m.player2_score}</p></div>
-                        </div>
-                        <button onClick={() => setSpectatingMatch(m)} className="w-full py-2 bg-muted text-foreground rounded-sm text-sm font-medium hover:bg-primary/10 hover:text-primary transition-all flex items-center justify-center gap-2">
-                          <Eye className="w-3.5 h-3.5" />Watch Live
-                        </button>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </>

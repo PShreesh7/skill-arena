@@ -562,31 +562,37 @@ export type Database = {
       }
       shop_items: {
         Row: {
+          badge_label: string | null
           category: string
           cost: number
           description: string
           icon_key: string
           id: string
           name: string
+          rarity: string
           sort_order: number
         }
         ComputedFields: never
         Insert: {
+          badge_label?: string | null
           category: string
           cost: number
           description: string
           icon_key?: string
           id: string
           name: string
+          rarity?: string
           sort_order?: number
         }
         Update: {
+          badge_label?: string | null
           category?: string
           cost?: number
           description?: string
           icon_key?: string
           id?: string
           name?: string
+          rarity?: string
           sort_order?: number
         }
         Relationships: []
@@ -712,6 +718,7 @@ export type Database = {
       user_unlocks: {
         Row: {
           cost_paid: number
+          equipped: boolean
           id: string
           item_id: string
           unlocked_at: string
@@ -720,6 +727,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           cost_paid: number
+          equipped?: boolean
           id?: string
           item_id: string
           unlocked_at?: string
@@ -727,6 +735,7 @@ export type Database = {
         }
         Update: {
           cost_paid?: number
+          equipped?: boolean
           id?: string
           item_id?: string
           unlocked_at?: string
@@ -789,6 +798,13 @@ export type Database = {
           options: Json
           question: string
           topic: string
+        }[]
+      }
+      equip_inventory_item: {
+        Args: { p_equip?: boolean; p_item_id: string }
+        Returns: {
+          equipped: boolean
+          item_id: string
         }[]
       }
       purchase_shop_item: {
