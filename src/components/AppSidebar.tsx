@@ -54,7 +54,7 @@ const AppSidebar = () => {
             <div className="cyber-panel p-4 group">
               <div className="flex items-center gap-3 relative z-10">
                 <div className="flex h-10 w-10 items-center justify-center border border-primary/30 bg-primary/10 group-hover:border-primary/60 transition-colors">
-                  <span className="text-primary font-bold text-sm font-display">{user.username[0].toUpperCase()}</span>
+                  <span className="text-primary font-bold text-sm font-display">{(user.username?.trim()?.[0] ?? '?').toUpperCase()}</span>
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold text-foreground truncate">{user.username}</p>

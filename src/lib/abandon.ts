@@ -72,7 +72,7 @@ export const applyAbandonPenalty = async (
       p_match_type: matchType,
     });
     if (error) throw error;
-    const row: any = Array.isArray(data) ? data[0] : data;
+    const row = Array.isArray(data) ? data[0] : data;
     if (!row) return null;
     return {
       tokensDeducted: row.tokens_deducted ?? 0,
