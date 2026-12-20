@@ -19,6 +19,7 @@ export type Database = {
           created_at: string
           id: string
           receiver_code: string
+          receiver_user_id: string | null
           room_id: string | null
           sender_id: string
           sender_username: string
@@ -28,6 +29,7 @@ export type Database = {
           created_at?: string
           id?: string
           receiver_code: string
+          receiver_user_id?: string | null
           room_id?: string | null
           sender_id: string
           sender_username: string
@@ -37,6 +39,7 @@ export type Database = {
           created_at?: string
           id?: string
           receiver_code?: string
+          receiver_user_id?: string | null
           room_id?: string | null
           sender_id?: string
           sender_username?: string
@@ -91,6 +94,333 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_coach_messages: {
+        Row: {
+          content: string
+          created_at: string
+          id: string
+          mode: string
+          role: string
+          user_id: string
+        }
+        Insert: {
+          content: string
+          created_at?: string
+          id?: string
+          mode?: string
+          role: string
+          user_id: string
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          id?: string
+          mode?: string
+          role?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      elo_history: {
+        Row: {
+          delta: number
+          elo: number
+          id: string
+          match_id: string | null
+          reason: string
+          recorded_at: string
+          user_id: string
+        }
+        Insert: {
+          delta?: number
+          elo: number
+          id?: string
+          match_id?: string | null
+          reason?: string
+          recorded_at?: string
+          user_id: string
+        }
+        Update: {
+          delta?: number
+          elo?: number
+          id?: string
+          match_id?: string | null
+          reason?: string
+          recorded_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      learning_topics: {
+        Row: {
+          category: string
+          description: string
+          id: string
+          name: string
+          prerequisite_topic_id: string | null
+          sort_order: number
+          suggested_by_ai: boolean
+        }
+        Insert: {
+          category: string
+          description: string
+          id: string
+          name: string
+          prerequisite_topic_id?: string | null
+          sort_order?: number
+          suggested_by_ai?: boolean
+        }
+        Update: {
+          category?: string
+          description?: string
+          id?: string
+          name?: string
+          prerequisite_topic_id?: string | null
+          sort_order?: number
+          suggested_by_ai?: boolean
+        }
+        Relationships: []
+      }
+      match_submissions: {
+        Row: {
+          answered_at: string
+          id: string
+          is_correct: boolean
+          match_id: string
+          points_awarded: number
+          question_index: number
+          selected_index: number
+          time_remaining: number
+          user_id: string
+        }
+        Insert: {
+          answered_at?: string
+          id?: string
+          is_correct: boolean
+          match_id: string
+          points_awarded?: number
+          question_index: number
+          selected_index: number
+          time_remaining?: number
+          user_id: string
+        }
+        Update: {
+          answered_at?: string
+          id?: string
+          is_correct?: boolean
+          match_id?: string
+          points_awarded?: number
+          question_index?: number
+          selected_index?: number
+          time_remaining?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
+      matches: {
+        Row: {
+          completed_at: string | null
+          created_at: string
+          difficulty: string
+          duration_seconds: number | null
+          id: string
+          is_ai_opponent: boolean
+          match_type: string
+          player1_correct: number
+          player1_elo: number
+          player1_elo_delta: number
+          player1_finished_at: string | null
+          player1_id: string
+          player1_score: number
+          player1_tokens_earned: number
+          player1_username: string
+          player2_correct: number
+          player2_elo: number
+          player2_elo_delta: number
+          player2_finished_at: string | null
+          player2_id: string | null
+          player2_score: number
+          player2_tokens_earned: number
+          player2_username: string
+          questions_public: Json
+          room_id: string | null
+          status: string
+          topic: string
+          winner_id: string | null
+        }
+        Insert: {
+          completed_at?: string | null
+          created_at?: string
+          difficulty?: string
+          duration_seconds?: number | null
+          id?: string
+          is_ai_opponent?: boolean
+          match_type?: string
+          player1_correct?: number
+          player1_elo?: number
+          player1_elo_delta?: number
+          player1_finished_at?: string | null
+          player1_id: string
+          player1_score?: number
+          player1_tokens_earned?: number
+          player1_username: string
+          player2_correct?: number
+          player2_elo?: number
+          player2_elo_delta?: number
+          player2_finished_at?: string | null
+          player2_id?: string | null
+          player2_score?: number
+          player2_tokens_earned?: number
+          player2_username: string
+          questions_public?: Json
+          room_id?: string | null
+          status?: string
+          topic?: string
+          winner_id?: string | null
+        }
+        Update: {
+          completed_at?: string | null
+          created_at?: string
+          difficulty?: string
+          duration_seconds?: number | null
+          id?: string
+          is_ai_opponent?: boolean
+          match_type?: string
+          player1_correct?: number
+          player1_elo?: number
+          player1_elo_delta?: number
+          player1_finished_at?: string | null
+          player1_id?: string
+          player1_score?: number
+          player1_tokens_earned?: number
+          player1_username?: string
+          player2_correct?: number
+          player2_elo?: number
+          player2_elo_delta?: number
+          player2_finished_at?: string | null
+          player2_id?: string | null
+          player2_score?: number
+          player2_tokens_earned?: number
+          player2_username?: string
+          questions_public?: Json
+          room_id?: string | null
+          status?: string
+          topic?: string
+          winner_id?: string | null
+        }
+        Relationships: []
+      }
+      matchmaking_queue: {
+        Row: {
+          elo: number
+          id: string
+          joined_at: string
+          user_id: string
+          username: string
+        }
+        Insert: {
+          elo?: number
+          id?: string
+          joined_at?: string
+          user_id: string
+          username: string
+        }
+        Update: {
+          elo?: number
+          id?: string
+          joined_at?: string
+          user_id?: string
+          username?: string
+        }
+        Relationships: []
+      }
+      shop_items: {
+        Row: {
+          category: string
+          cost: number
+          description: string
+          icon_key: string
+          id: string
+          name: string
+          sort_order: number
+        }
+        Insert: {
+          category: string
+          cost: number
+          description: string
+          icon_key?: string
+          id: string
+          name: string
+          sort_order?: number
+        }
+        Update: {
+          category?: string
+          cost?: number
+          description?: string
+          icon_key?: string
+          id?: string
+          name?: string
+          sort_order?: number
+        }
+        Relationships: []
+      }
+      user_topic_progress: {
+        Row: {
+          attempts: number
+          correct_answers: number
+          last_practiced_at: string
+          mastery: number
+          status: string
+          topic_id: string
+          total_questions: number
+          user_id: string
+        }
+        Insert: {
+          attempts?: number
+          correct_answers?: number
+          last_practiced_at?: string
+          mastery?: number
+          status?: string
+          topic_id: string
+          total_questions?: number
+          user_id: string
+        }
+        Update: {
+          attempts?: number
+          correct_answers?: number
+          last_practiced_at?: string
+          mastery?: number
+          status?: string
+          topic_id?: string
+          total_questions?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
+      user_unlocks: {
+        Row: {
+          cost_paid: number
+          id: string
+          item_id: string
+          unlocked_at: string
+          user_id: string
+        }
+        Insert: {
+          cost_paid: number
+          id?: string
+          item_id: string
+          unlocked_at?: string
+          user_id: string
+        }
+        Update: {
+          cost_paid?: number
+          id?: string
+          item_id?: string
+          unlocked_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       match_abandonments: {
         Row: {
           created_at: string
@@ -135,6 +465,7 @@ export type Database = {
           level: number
           losses: number
           streak: number
+          tokens: number
           total_battles: number
           updated_at: string
           user_id: string
@@ -152,6 +483,7 @@ export type Database = {
           level?: number
           losses?: number
           streak?: number
+          tokens?: number
           total_battles?: number
           updated_at?: string
           user_id: string
@@ -169,6 +501,7 @@ export type Database = {
           level?: number
           losses?: number
           streak?: number
+          tokens?: number
           total_battles?: number
           updated_at?: string
           user_id?: string
@@ -302,6 +635,99 @@ export type Database = {
           progress_percent: number
           remaining_tokens: number
           tokens_deducted: number
+        }[]
+      }
+      complete_assessment: {
+        Args: {
+          p_answers: number[]
+        }
+        Returns: {
+          correct_count: number
+          elo: number
+          level: number
+          total_count: number
+        }[]
+      }
+      find_player_by_invite_code: {
+        Args: {
+          p_code: string
+        }
+        Returns: {
+          elo: number
+          invite_code: string
+          username: string
+        }[]
+      }
+      get_assessment_questions: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          code: string | null
+          difficulty: string
+          id: number
+          options: Json
+          question: string
+          topic: string
+        }[]
+      }
+      purchase_shop_item: {
+        Args: {
+          p_item_id: string
+        }
+        Returns: {
+          cost_paid: number
+          remaining_tokens: number
+          unlocked_item_id: string
+        }[]
+      }
+      record_learning_practice: {
+        Args: {
+          p_correct: number
+          p_topic_id: string
+          p_total: number
+        }
+        Returns: {
+          mastery: number
+          remaining_tokens: number
+          status: string
+          tokens_awarded: number
+        }[]
+      }
+      respond_battle_invite: {
+        Args: {
+          p_action: string
+          p_invite_id: string
+        }
+        Returns: {
+          room_id: string | null
+          status: string
+        }[]
+      }
+      send_battle_invite: {
+        Args: {
+          p_difficulty?: string
+          p_receiver_code: string
+        }
+        Returns: {
+          invite_id: string
+          room_code: string
+          room_id: string
+          target_username: string
+        }[]
+      }
+      submit_match_answer: {
+        Args: {
+          p_match_id: string
+          p_question_index: number
+          p_selected_index: number
+          p_time_remaining?: number
+        }
+        Returns: {
+          completed: boolean
+          correct_index: number
+          is_correct: boolean
+          my_score: number
+          opponent_score: number
+          points_awarded: number
         }[]
       }
     }
