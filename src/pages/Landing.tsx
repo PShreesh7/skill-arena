@@ -87,10 +87,18 @@ const Landing = () => {
         variant: 'destructive'
       });
     } else if (mode === 'signup') {
-      toast({
-        title: 'Check your email',
-        description: 'We sent you a confirmation link. Please verify your email to continue.'
-      });
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        toast({
+          title: 'Check your email',
+          description: 'We sent you a confirmation link. Please verify your email to continue.'
+        });
+      } else {
+        toast({
+          title: 'Account created',
+          description: 'Welcome to Skill Arena!'
+        });
+      }
     }
   };
   const titles: Record<string, {
