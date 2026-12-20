@@ -26,13 +26,16 @@ const Landing = () => {
       const {
         error
       } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin
+        redirectTo: `${window.location.origin}/reset-password`
       });
       setSubmitting(false);
       if (error) {
+        const msg = /failed to fetch|networkerror|load failed/i.test(error.message)
+          ? 'Cannot reach the authentication server (Supabase). Check VITE_SUPABASE_URL in .env.local and make sure your Supabase project is active.'
+          : error.message;
         toast({
           title: 'Error',
-          description: error.message,
+          description: msg,
           variant: 'destructive'
         });
       } else {
@@ -53,9 +56,12 @@ const Landing = () => {
       });
       setSubmitting(false);
       if (error) {
+        const msg = /failed to fetch|networkerror|load failed/i.test(error.message)
+          ? 'Cannot reach the authentication server (Supabase). Check VITE_SUPABASE_URL in .env.local and make sure your Supabase project is active.'
+          : error.message;
         toast({
           title: 'Error',
-          description: error.message,
+          description: msg,
           variant: 'destructive'
         });
       } else {
@@ -115,8 +121,8 @@ const Landing = () => {
     resend: 'Resend Email'
   };
   return <div className="auth-screen arena-entrance relative isolate min-h-screen overflow-hidden bg-background">
-    <ArenaVisual variant="entrance" className="absolute inset-x-0 top-0 -z-20 h-screen min-h-[640px]" />
-    <div className="arena-entrance-scrim pointer-events-none absolute inset-0 -z-10" />
+    <ArenaVisual variant="entrance" className="fixed inset-0 -z-20" />
+    <div className="arena-entrance-scrim pointer-events-none fixed inset-0 -z-10" />
     <div className="relative mx-auto flex min-h-screen max-w-7xl flex-col px-5 py-7 sm:px-8 lg:px-12">
       <div className="flex items-center gap-3 text-primary"><span className="flex size-9 items-center justify-center border border-primary/60 bg-background/80 shadow-[0_0_22px_hsl(var(--primary)/0.3)]"><Swords className="size-5" /></span><span className="font-display text-sm font-bold uppercase text-foreground">Skill Arena</span><span className="ml-auto hidden font-mono text-xs uppercase text-accent sm:block">System Online / Season 04</span></div>
       <div className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(340px,420px)] lg:gap-16">

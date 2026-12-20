@@ -1,131 +1,129 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useUser } from '@/contexts/UserContext';
+import { useUser, type AssessmentOutcome } from '@/contexts/UserContext';
+import { supabase } from '@/integrations/supabase/client';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, XCircle, ArrowRight, Brain, Loader2 } from 'lucide-react';
+import { ArrowRight, Brain, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { toast } from 'sonner';
 
-interface Question {
+interface AssessmentQuestion {
   id: number;
   question: string;
-  code?: string;
+  code?: string | null;
   options: string[];
-  correct: number;
   difficulty: 'easy' | 'medium' | 'hard';
   topic: string;
 }
 
-const questions: Question[] = [
-  {
-    id: 1, difficulty: 'easy', topic: 'JavaScript Basics',
-    question: 'What is the output of typeof null?',
-    options: ['"null"', '"object"', '"undefined"', '"boolean"'],
-    correct: 1,
-  },
-  {
-    id: 2, difficulty: 'easy', topic: 'Arrays',
-    question: 'Which method adds an element to the end of an array?',
-    options: ['unshift()', 'push()', 'shift()', 'pop()'],
-    correct: 1,
-  },
-  {
-    id: 3, difficulty: 'medium', topic: 'Closures',
-    question: 'What does the following code log?',
-    code: 'for (var i = 0; i < 3; i++) {\n  setTimeout(() => console.log(i), 0);\n}',
-    options: ['0, 1, 2', '3, 3, 3', 'undefined x3', 'Error'],
-    correct: 1,
-  },
-  {
-    id: 4, difficulty: 'medium', topic: 'Promises',
-    question: 'What is the correct way to handle errors in async/await?',
-    options: ['try/catch block', '.catch() only', 'if/else', 'Error callback'],
-    correct: 0,
-  },
-  {
-    id: 5, difficulty: 'hard', topic: 'Algorithms',
-    question: 'What is the time complexity of binary search?',
-    options: ['O(n)', 'O(n²)', 'O(log n)', 'O(1)'],
-    correct: 2,
-  },
-  {
-    id: 6, difficulty: 'hard', topic: 'Data Structures',
-    question: 'Which data structure uses LIFO ordering?',
-    options: ['Queue', 'Stack', 'Linked List', 'Tree'],
-    correct: 1,
-  },
-  {
-    id: 7, difficulty: 'hard', topic: 'System Design',
-    question: 'What pattern decouples event producers from consumers?',
-    options: ['Singleton', 'Observer', 'Factory', 'Pub/Sub'],
-    correct: 3,
-  },
-];
-
-const calculateElo = (correct: number, total: number, difficulties: string[]): number => {
-  const base = 800;
-  const diffMultiplier = difficulties.reduce((sum, d) => {
-    if (d === 'easy') return sum + 1;
-    if (d === 'medium') return sum + 2;
-    return sum + 3;
-  }, 0);
-  const accuracy = correct / total;
-  return Math.round(base + accuracy * diffMultiplier * 80);
-};
-
 const Assessment = () => {
+  const [questions, setQuestions] = useState<AssessmentQuestion[]>([]);
+  const [loadingQuestions, setLoadingQuestions] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [currentQ, setCurrentQ] = useState(0);
-  const [answers, setAnswers] = useState<(number | null)[]>(Array(questions.length).fill(null));
-  const [showResult, setShowResult] = useState(false);
+  const [answers, setAnswers] = useState<(number | null)[]>([]);
   const [submittedAnswer, setSubmittedAnswer] = useState<number | null>(null);
   const [calculating, setCalculating] = useState(false);
+  const [outcome, setOutcome] = useState<AssessmentOutcome | null>(null);
+  const timerRef = useRef<number | null>(null);
   const { completeAssessment } = useUser();
   const navigate = useNavigate();
 
-  const q = questions[currentQ];
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoadingQuestions(true);
+      setLoadError(null);
+      const { data, error } = await supabase.rpc('get_assessment_questions');
+      if (!active) return;
+      if (error || !data || data.length === 0) {
+        setLoadError(error?.message || 'Unable to load assessment questions. Make sure database migrations are applied.');
+        setLoadingQuestions(false);
+        return;
+      }
+      const mapped: AssessmentQuestion[] = data.map((row) => ({
+        id: row.id,
+        question: row.question,
+        code: row.code,
+        options: Array.isArray(row.options) ? row.options.map(String) : [],
+        difficulty: (row.difficulty === 'easy' || row.difficulty === 'hard' ? row.difficulty : 'medium'),
+        topic: row.topic,
+      }));
+      setQuestions(mapped);
+      setAnswers(Array(mapped.length).fill(null));
+      setLoadingQuestions(false);
+    };
+    void load();
+
+    return () => {
+      active = false;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleAnswer = (idx: number) => {
-    if (submittedAnswer !== null) return;
+    if (submittedAnswer !== null || !questions[currentQ]) return;
     setSubmittedAnswer(idx);
-    const newAnswers = [...answers];
-    newAnswers[currentQ] = idx;
-    setAnswers(newAnswers);
+    const nextAnswers = [...answers];
+    nextAnswers[currentQ] = idx;
+    setAnswers(nextAnswers);
 
-    setTimeout(() => {
+    timerRef.current = window.setTimeout(async () => {
       if (currentQ < questions.length - 1) {
-        setCurrentQ(currentQ + 1);
+        setCurrentQ((q) => q + 1);
         setSubmittedAnswer(null);
       } else {
         setCalculating(true);
-        const correct = newAnswers.filter((a, i) => a === questions[i].correct).length;
-        const elo = calculateElo(correct, questions.length, questions.map(q => q.difficulty));
-        setTimeout(() => {
-          completeAssessment(elo);
-          setShowResult(true);
+        try {
+          const payload = nextAnswers.map((a) => (a === null ? -1 : a));
+          const result = await completeAssessment(payload);
+          if (result) {
+            setOutcome(result);
+          } else {
+            navigate('/dashboard', { replace: true });
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to grade assessment');
+          setSubmittedAnswer(null);
+        } finally {
           setCalculating(false);
-        }, 2000);
+        }
       }
-    }, 1000);
+    }, 450);
   };
+
+  if (loadingQuestions) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <Loader2 className="w-10 h-10 text-primary animate-spin" />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-8">
+        <div className="glass-card gradient-border p-8 max-w-md w-full text-center space-y-4">
+          <AlertCircle className="w-10 h-10 text-destructive mx-auto" />
+          <h2 className="font-display text-xl font-bold text-foreground">Assessment Unavailable</h2>
+          <p className="text-sm text-muted-foreground">{loadError}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (calculating) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="text-center"
-        >
+        <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="text-center">
           <Loader2 className="w-16 h-16 text-primary animate-spin mx-auto mb-6" />
-          <h2 className="font-display text-2xl font-bold text-foreground mb-2">Calculating Your ELO</h2>
-          <p className="text-muted-foreground">Analyzing your performance...</p>
+          <h2 className="font-display text-2xl font-bold text-foreground mb-2">Grading On Server</h2>
+          <p className="text-muted-foreground">Calculating your verified ELO placement...</p>
         </motion.div>
       </div>
     );
   }
 
-  if (showResult) {
-    const correct = answers.filter((a, i) => a === questions[i].correct).length;
-    const elo = calculateElo(correct, questions.length, questions.map(q => q.difficulty));
-
+  if (outcome) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-8">
         <motion.div
@@ -137,26 +135,26 @@ const Assessment = () => {
             <Brain className="w-10 h-10 text-primary" />
           </div>
           <h2 className="font-display text-3xl font-bold text-foreground mb-2">Assessment Complete</h2>
-          <p className="text-muted-foreground mb-8">Your skill level has been evaluated</p>
+          <p className="text-muted-foreground mb-8">Your placement rating has been verified</p>
 
           <div className="mb-8">
-            <p className="text-sm text-muted-foreground mb-2">Your ELO Rating</p>
-            <p className="stat-value text-6xl">{elo}</p>
+            <p className="text-sm text-muted-foreground mb-2">Starting ELO</p>
+            <p className="stat-value text-6xl">{outcome.elo}</p>
           </div>
 
           <div className="grid grid-cols-2 gap-4 mb-8">
             <div className="glass-card p-4 rounded-sm">
               <p className="text-sm text-muted-foreground">Correct</p>
-              <p className="text-2xl font-bold text-accent">{correct}/{questions.length}</p>
+              <p className="text-2xl font-bold text-accent">{outcome.correctCount}/{outcome.totalCount}</p>
             </div>
             <div className="glass-card p-4 rounded-sm">
               <p className="text-sm text-muted-foreground">Level</p>
-              <p className="text-2xl font-bold text-secondary">{Math.floor(elo / 200) + 1}</p>
+              <p className="text-2xl font-bold text-secondary">{outcome.level}</p>
             </div>
           </div>
 
           <button
-            onClick={() => navigate('/dashboard')}
+            onClick={() => navigate('/dashboard', { replace: true })}
             className="w-full py-3 bg-primary text-primary-foreground rounded-sm font-display font-semibold tracking-wider hover:bg-primary/90 transition-all flex items-center justify-center gap-2"
           >
             Enter Dashboard
@@ -167,10 +165,12 @@ const Assessment = () => {
     );
   }
 
+  const q = questions[currentQ];
+  if (!q) return null;
+
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-8">
       <div className="max-w-2xl w-full">
-        {/* Progress bar */}
         <div className="mb-8">
           <div className="flex justify-between text-sm text-muted-foreground mb-2">
             <span>Question {currentQ + 1} of {questions.length}</span>
@@ -212,26 +212,19 @@ const Assessment = () => {
             <div className="space-y-3">
               {q.options.map((opt, idx) => {
                 const isSelected = submittedAnswer === idx;
-                const isCorrect = idx === q.correct;
-                const showFeedback = submittedAnswer !== null;
-
                 return (
                   <button
                     key={idx}
                     onClick={() => handleAnswer(idx)}
                     disabled={submittedAnswer !== null}
                     className={`w-full p-4 rounded-sm border text-left transition-all flex items-center gap-3 ${
-                      showFeedback && isCorrect
-                        ? 'border-accent bg-accent/10 text-accent'
-                        : showFeedback && isSelected && !isCorrect
-                        ? 'border-destructive bg-destructive/10 text-destructive'
+                      isSelected
+                        ? 'border-primary bg-primary/15 text-primary'
                         : 'border-border bg-muted/50 text-foreground hover:border-primary/50 hover:bg-primary/5'
                     }`}
                   >
                     <span className="w-8 h-8 rounded-full border border-current flex items-center justify-center text-sm font-mono shrink-0">
-                      {showFeedback && isCorrect ? <CheckCircle2 className="w-5 h-5" /> :
-                       showFeedback && isSelected ? <XCircle className="w-5 h-5" /> :
-                       String.fromCharCode(65 + idx)}
+                      {isSelected ? <CheckCircle2 className="w-5 h-5" /> : String.fromCharCode(65 + idx)}
                     </span>
                     <span className="font-mono text-sm">{opt}</span>
                   </button>

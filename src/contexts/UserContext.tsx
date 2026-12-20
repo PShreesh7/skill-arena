@@ -1,6 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import type { User, Session } from '@supabase/supabase-js';
+import type { Session } from '@supabase/supabase-js';
+import type { Database } from '@/integrations/supabase/types';
+
+type ProfileRow = Database['public']['Tables']['profiles']['Row'];
 
 export interface UserProfile {
   id: string;
@@ -9,6 +12,7 @@ export interface UserProfile {
   elo: number;
   level: number;
   xp: number;
+  tokens: number;
   totalBattles: number;
   wins: number;
   losses: number;
@@ -19,6 +23,13 @@ export interface UserProfile {
   inviteCode: string;
 }
 
+export interface AssessmentOutcome {
+  elo: number;
+  level: number;
+  correctCount: number;
+  totalCount: number;
+}
+
 interface UserContextType {
   user: UserProfile | null;
   isAuthenticated: boolean;
@@ -26,12 +37,12 @@ interface UserContextType {
   login: (email: string, password: string) => Promise<string | null>;
   signup: (username: string, email: string, password: string) => Promise<string | null>;
   logout: () => Promise<void>;
-  completeAssessment: (elo: number) => Promise<void>;
-  updateElo: (delta: number) => Promise<void>;
-  updateBattleResult: (won: boolean, draw: boolean, eloDelta: number, tokensEarned: number) => Promise<void>;
-  addBadge: (badge: string) => Promise<void>;
-  /** Re-reads the profile from the backend (e.g. after a server-side token change). */
+  /** Server-graded placement assessment; refuses retakes once completed. */
+  completeAssessment: (answers: number[]) => Promise<AssessmentOutcome | null>;
+  /** Re-reads the profile from the backend after any server-side RPC mutation. */
   refreshProfile: () => Promise<void>;
+  /** Updates editable display name only (protected stats are server-authoritative). */
+  updateUsername: (username: string) => Promise<string | null>;
 }
 
 const UserContext = createContext<UserContextType | null>(null);
@@ -42,13 +53,14 @@ export const useUser = () => {
   return ctx;
 };
 
-const mapProfile = (row: any, email: string): UserProfile => ({
+const mapProfile = (row: ProfileRow, email: string): UserProfile => ({
   id: row.user_id,
   username: row.username,
   email,
   elo: row.elo,
   level: row.level,
   xp: row.xp,
+  tokens: typeof row.tokens === 'number' ? row.tokens : row.xp,
   totalBattles: row.total_battles,
   wins: row.wins,
   losses: row.losses,
@@ -59,74 +71,116 @@ const mapProfile = (row: any, email: string): UserProfile => ({
   inviteCode: row.invite_code ?? '',
 });
 
-const fetchProfile = async (session: Session): Promise<UserProfile | null> => {
+const formatAuthError = (message: string) =>
+  /failed to fetch|networkerror|load failed/i.test(message)
+    ? 'Cannot reach the authentication server (Supabase). Check VITE_SUPABASE_URL in .env.local and make sure your Supabase project is active.'
+    : message;
+
+const fetchProfile = async (session: Session): Promise<{ profile: UserProfile | null; error: string | null }> => {
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
     .eq('user_id', session.user.id)
     .maybeSingle();
-  if (error) return null;
-  if (data) return mapProfile(data, session.user.email ?? '');
+  if (error) {
+    const isMissingTable =
+      error.code === 'PGRST205' ||
+      error.code === '42P01' ||
+      /could not find the table|relation .* does not exist/i.test(error.message);
+    return {
+      profile: null,
+      error: isMissingTable
+        ? 'Database tables are not set up in Supabase yet. Run supabase/ALL_MIGRATIONS_COMBINED.sql in your Supabase SQL Editor.'
+        : error.message,
+    };
+  }
+  if (data) return { profile: mapProfile(data, session.user.email ?? ''), error: null };
 
-  // Self-heal: create the profile if it is missing for any reason
+  const meta = session.user.user_metadata as Record<string, unknown> | undefined;
   const fallbackName =
-    (session.user.user_metadata as any)?.username ||
+    (typeof meta?.username === 'string' && meta.username.trim()) ||
     (session.user.email ?? 'player').split('@')[0];
-  const { data: created } = await supabase
+
+  const { data: created, error: createErr } = await supabase
     .from('profiles')
     .insert({ user_id: session.user.id, username: fallbackName })
     .select()
     .maybeSingle();
-  return created ? mapProfile(created, session.user.email ?? '') : null;
+
+  if (createErr) return { profile: null, error: createErr.message };
+  return { profile: created ? mapProfile(created, session.user.email ?? '') : null, error: null };
 };
 
 export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const requestSeqRef = useRef(0);
 
-  useEffect(() => {
-    // Set up auth listener FIRST
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session) {
-        // Use setTimeout to avoid potential deadlocks with Supabase auth
-        setTimeout(async () => {
-          const profile = await fetchProfile(session);
-          setUser(profile);
-          setLoading(false);
-        }, 0);
-      } else {
-        setUser(null);
-        setLoading(false);
-      }
-    });
-
-    // THEN check existing session
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (session) {
-        const profile = await fetchProfile(session);
-        setUser(profile);
-      }
+  const loadForSession = useCallback(async (session: Session | null) => {
+    const seq = ++requestSeqRef.current;
+    if (!session) {
+      setUser(null);
       setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
+      return;
+    }
+    const { profile } = await fetchProfile(session);
+    if (seq !== requestSeqRef.current) return;
+    setUser(profile);
+    setLoading(false);
   }, []);
 
+  useEffect(() => {
+    let mounted = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      void loadForSession(session);
+    });
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mounted) return;
+      void loadForSession(session);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [loadForSession]);
+
   const login = useCallback(async (email: string, password: string): Promise<string | null> => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return error ? error.message : null;
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) return formatAuthError(error.message);
+      if (data.session) {
+        const { profile, error: profileErr } = await fetchProfile(data.session);
+        if (profileErr) return profileErr;
+        if (profile) {
+          setUser(profile);
+          setLoading(false);
+        } else {
+          return 'Signed in, but could not load your profile. Make sure the Supabase migrations have been applied.';
+        }
+      }
+      return null;
+    } catch (err) {
+      return formatAuthError(err instanceof Error ? err.message : 'Login failed');
+    }
   }, []);
 
   const signup = useCallback(async (username: string, email: string, password: string): Promise<string | null> => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { username },
-        emailRedirectTo: window.location.origin,
-      },
-    });
-    return error ? error.message : null;
+    try {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { username: username.trim() },
+          emailRedirectTo: window.location.origin,
+        },
+      });
+      return error ? formatAuthError(error.message) : null;
+    } catch (err) {
+      return formatAuthError(err instanceof Error ? err.message : 'Signup failed');
+    }
   }, []);
 
   const logout = useCallback(async () => {
@@ -134,82 +188,54 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
   }, []);
 
-  const completeAssessment = useCallback(async (elo: number) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return;
-    const level = Math.floor(elo / 200) + 1;
-    await supabase.from('profiles').update({
-      elo,
-      assessment_completed: true,
-      level,
-    }).eq('user_id', session.user.id);
-    setUser(prev => prev ? { ...prev, elo, assessmentCompleted: true, level } : prev);
-  }, []);
-
-  const updateElo = useCallback(async (delta: number) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !user) return;
-    const newElo = Math.max(0, user.elo + delta);
-    await supabase.from('profiles').update({ elo: newElo }).eq('user_id', session.user.id);
-    setUser(prev => prev ? { ...prev, elo: newElo } : prev);
-  }, [user]);
-
-  const updateBattleResult = useCallback(async (won: boolean, draw: boolean, eloDelta: number, tokensEarned: number) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !user) return;
-    const newElo = Math.max(0, user.elo + eloDelta);
-    const newWins = user.wins + (won ? 1 : 0);
-    const newLosses = user.losses + (!won && !draw ? 1 : 0);
-    const newStreak = won ? user.streak + 1 : 0;
-    const newXp = user.xp + tokensEarned;
-    const newTotalBattles = user.totalBattles + 1;
-    const newLevel = Math.floor(newElo / 200) + 1;
-
-    await supabase.from('profiles').update({
-      elo: newElo,
-      wins: newWins,
-      losses: newLosses,
-      streak: newStreak,
-      xp: newXp,
-      total_battles: newTotalBattles,
-      level: newLevel,
-    }).eq('user_id', session.user.id);
-
-    setUser(prev => prev ? {
-      ...prev,
-      elo: newElo,
-      wins: newWins,
-      losses: newLosses,
-      streak: newStreak,
-      xp: newXp,
-      totalBattles: newTotalBattles,
-      level: newLevel,
-    } : prev);
-  }, [user]);
-
   const refreshProfile = useCallback(async () => {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) return;
-    const profile = await fetchProfile(session);
+    const { profile } = await fetchProfile(session);
     if (profile) setUser(profile);
   }, []);
 
-  const addBadge = useCallback(async (badge: string) => {
+  const completeAssessment = useCallback(async (answers: number[]): Promise<AssessmentOutcome | null> => {
+    const { data, error } = await supabase.rpc('complete_assessment', { p_answers: answers });
+    if (error) {
+      throw new Error(error.message);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    await refreshProfile();
+    if (!row) return null;
+    return {
+      elo: row.elo,
+      level: row.level,
+      correctCount: row.correct_count,
+      totalCount: row.total_count,
+    };
+  }, [refreshProfile]);
+
+  const updateUsername = useCallback(async (username: string): Promise<string | null> => {
+    const trimmed = username.trim();
+    if (!trimmed) return 'Username cannot be empty';
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !user) return;
-    if (user.badges.includes(badge)) return;
-    const newBadges = [...user.badges, badge];
-    await supabase.from('profiles').update({ badges: newBadges }).eq('user_id', session.user.id);
-    setUser(prev => prev ? { ...prev, badges: newBadges } : prev);
-  }, [user]);
+    if (!session) return 'Not authenticated';
+    const { error } = await supabase
+      .from('profiles')
+      .update({ username: trimmed })
+      .eq('user_id', session.user.id);
+    if (error) return error.message;
+    await refreshProfile();
+    return null;
+  }, [refreshProfile]);
 
   return (
     <UserContext.Provider value={{
       user,
       isAuthenticated: !!user,
       loading,
-      login, signup, logout,
-      completeAssessment, updateElo, updateBattleResult, addBadge, refreshProfile,
+      login,
+      signup,
+      logout,
+      completeAssessment,
+      refreshProfile,
+      updateUsername,
     }}>
       {children}
     </UserContext.Provider>
