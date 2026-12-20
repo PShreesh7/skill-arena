@@ -35,7 +35,7 @@ function resolveAIProvider(): AIProviderConfig {
     return {
       url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       apiKey: geminiKey,
-      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-2.0-flash",
+      model: Deno.env.get("GEMINI_MODEL") ?? "gemini-3.8-flash",
     };
   }
   const lovableKey = Deno.env.get("LOVABLE_API_KEY");

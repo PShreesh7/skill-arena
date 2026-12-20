@@ -312,7 +312,7 @@ const AICoach = () => {
               <ConversationContent className="gap-5 px-4 py-5 md:px-7">
                 {chatMessages.map((m, i) => (
                   <Message key={i} from={m.role}>
-                    <span className="text-[10px] font-bold uppercase text-muted-foreground">
+                    <span className={`text-[10px] font-bold uppercase text-muted-foreground ${m.role === 'user' ? 'text-right' : ''}`}>
                       {m.role === 'assistant' ? 'Skill Arena // Coach' : (user?.username || 'You')}
                     </span>
                     <MessageContent className={m.role === 'user' ? 'border border-primary/50 !bg-primary !text-primary-foreground [&_*]:!text-primary-foreground' : 'bg-transparent !text-foreground'}>
